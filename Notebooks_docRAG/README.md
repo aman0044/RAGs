@@ -2,20 +2,23 @@
 
 **Source notebook:** [`multimodal_docRAG_colpali_qdrant_insurance_data.ipynb`](multimodal_docRAG_colpali_qdrant_insurance_data.ipynb)
 **Dataset used in this run:** `NikolaiSachok/strata-insurance-corpus` (753 single-page PDFs: claims,
-identity docs, policies) — a stand-in corpus for exercising the pipeline; the project's real target
-is IKEA assembly-instruction PDFs (see [CLAUDE.md](../CLAUDE.md)). The pipeline itself is
-domain-agnostic.
+identity docs, policies) — this is the project's primary target corpus (see
+[CLAUDE.md](../CLAUDE.md)). The same pipeline was first prototyped on IKEA assembly-instruction
+PDFs in [`multimodal_docRAG_colpali_qdrant.ipynb`](multimodal_docRAG_colpali_qdrant.ipynb); the
+pipeline itself is domain-agnostic, and insurance documents are now the reference implementation.
 
 ---
 
 ## 1. Why this approach exists
 
 Classic document RAG does OCR → layout detection → text chunking → text embedding. That pipeline
-throws away anything that isn't running text: tables, diagrams, charts, stamps, handwriting,
-wordless line-art. IKEA instructions (and, here, insurance forms) are exactly that kind of
-document — visually dense, text-sparse. **ColPali + Qdrant** replace the whole OCR/chunking stage
-with "embed the page image directly," and give the vision-language model that answers the question
-the actual page image, not an OCR transcript.
+throws away anything that isn't running text: tables, forms, stamps, signatures, handwriting.
+Insurance documents (policies, claims, identity forms — and, in this project's earlier prototype,
+wordless IKEA line-art) are exactly that kind of document — dense, structured, and only partly
+running text, where a value's *position* on the page carries as much meaning as the text itself.
+**ColPali + Qdrant** replace the whole OCR/chunking stage with "embed the page image directly," and
+give the vision-language model that answers the question the actual page image, not an OCR
+transcript.
 
 End-to-end shape:
 
@@ -50,10 +53,10 @@ Key ideas:
 - **Scoring — MaxSim (ColBERT-style late interaction).** Relevance isn't a single dot product.
   For every query-token vector, take its max cosine similarity against *all* patch vectors on a
   page, then sum those maxes across query tokens. This lets a single query term ("Sandra", "2023",
-  a screw icon) match whichever specific region of the page is actually relevant, instead of one
+  a policy stamp) match whichever specific region of the page is actually relevant, instead of one
   pooled vector trying to represent the whole page.
-- **Why it fits visually-dense/text-sparse documents.** Because retrieval quality doesn't depend on
-  OCR recall, it degrades gracefully on tables, exploded diagrams, stamps, and handwriting — the
+- **Why it fits visually-dense/structured documents.** Because retrieval quality doesn't depend on
+  OCR recall, it degrades gracefully on tables, forms, stamps, signatures, and handwriting — the
   content types that break conventional text-extraction RAG.
 
 Notebook API surface (Section 4.1 / 4.2 / Section 5 of the notebook):
@@ -220,9 +223,11 @@ thrown away.
 
 ## 6. Where this fits in the broader project
 
-Per [CLAUDE.md](../CLAUDE.md), the real target corpus is IKEA assembly instructions, not insurance
-documents — this notebook is exercising the exact same ColPali+Qdrant pipeline as
-[`multimodal_docRAG_colpali_qdrant.ipynb`](multimodal_docRAG_colpali_qdrant.ipynb) against a
-different (larger, more varied) document set. Open architectural questions — vector store choice
-long-term, how step/part metadata gets structured, whether this graduates out of notebooks — are
-still unresolved and tracked in CLAUDE.md, not in this notebook.
+Insurance documents are now this project's primary target corpus —
+this notebook is the reference implementation. It runs the same ColPali + Qdrant pipeline first
+prototyped in [`multimodal_docRAG_colpali_qdrant.ipynb`](multimodal_docRAG_colpali_qdrant.ipynb)
+against IKEA assembly instructions, but over a larger, more varied document set (753 pages vs. 5
+PDFs), which is what motivated the switch. Open architectural questions — Qdrant deployment for
+persistence, how structured metadata (policy number, insured name, policy period, claim amount)
+gets extracted and attached to retrieved pages, whether this graduates out of notebooks — are still
+unresolved and tracked in CLAUDE.md, not in this notebook.

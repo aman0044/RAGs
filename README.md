@@ -14,7 +14,7 @@ vision-language model to read the retrieved page images directly when answering.
 The reference implementation is
 [`multimodal_docRAG_colpali_qdrant_insurance_data.ipynb`](Notebooks_docRAG/multimodal_docRAG_colpali_qdrant_insurance_data.ipynb).
 See
-[Notebooks_docRAG/KT_ColPali_Qdrant_ImageRAG.md](Notebooks_docRAG/KT_ColPali_Qdrant_ImageRAG.md)
+[Notebooks_docRAG/README.md](Notebooks_docRAG/README.md)
 for a full explainer of ColPali, Qdrant, and how to run that notebook.
 
 This image-native approach was originally prototyped on IKEA furniture-assembly PDFs — still
@@ -45,7 +45,7 @@ for the insurance notebook, in how source PDFs are obtained and rendered:
    or text extraction involved anywhere in the pipeline.
 
 See
-[Notebooks_docRAG/KT_ColPali_Qdrant_ImageRAG.md](Notebooks_docRAG/KT_ColPali_Qdrant_ImageRAG.md)
+[Notebooks_docRAG/README.md](Notebooks_docRAG/README.md)
 for a deep dive on how ColPali's multi-vector embeddings and Qdrant's `MAX_SIM` comparator work
 together, plus a section-by-section walkthrough of the insurance notebook.
 
@@ -55,7 +55,7 @@ All notebooks live under [`Notebooks_docRAG/`](Notebooks_docRAG/).
 
 | Notebook | Indexing / retrieval | Notes |
 | --- | --- | --- |
-| [multimodal_docRAG_colpali_qdrant_insurance_data.ipynb](Notebooks_docRAG/multimodal_docRAG_colpali_qdrant_insurance_data.ipynb) | `colpali_engine` (`ColPali`, `ColPaliProcessor`, `vidore/colpali-v1.3`) + [Qdrant](https://qdrant.tech/) | **Reference implementation.** Embeds pages manually and stores multi-vectors in a Qdrant collection configured for late-interaction (MaxSim) search, over the 753-page `NikolaiSachok/strata-insurance-corpus` HF dataset. Fully documented in [KT_ColPali_Qdrant_ImageRAG.md](Notebooks_docRAG/KT_ColPali_Qdrant_ImageRAG.md). |
+| [multimodal_docRAG_colpali_qdrant_insurance_data.ipynb](Notebooks_docRAG/multimodal_docRAG_colpali_qdrant_insurance_data.ipynb) | `colpali_engine` (`ColPali`, `ColPaliProcessor`, `vidore/colpali-v1.3`) + [Qdrant](https://qdrant.tech/) | **Reference implementation.** Embeds pages manually and stores multi-vectors in a Qdrant collection configured for late-interaction (MaxSim) search, over the 753-page `NikolaiSachok/strata-insurance-corpus` HF dataset. Fully documented in [Notebooks_docRAG/README.md](Notebooks_docRAG/README.md). |
 | [multimodal_docRAG_colpali_qdrant.ipynb](Notebooks_docRAG/multimodal_docRAG_colpali_qdrant.ipynb) | `colpali_engine` (`ColPali`, `ColPaliProcessor`) + Qdrant | Earlier prototype of the same approach, over the 5-PDF IKEA set. |
 | [multimodal_docRAG_byaldi.ipynb](Notebooks_docRAG/multimodal_docRAG_byaldi.ipynb) | [byaldi](https://github.com/AnswerDotAI/byaldi) (`RAGMultiModalModel`, `vidore/colpali-v1.2`) | Earliest prototype — higher-level wrapper over the IKEA set, indexes PDFs directly and persists the index to `.byaldi/`. Simplest path to a working retriever. |
 
@@ -117,7 +117,7 @@ Notebooks_docRAG/
   multimodal_docRAG_colpali_qdrant_insurance_data.ipynb       # reference implementation: ColPali + Qdrant, insurance corpus
   multimodal_docRAG_colpali_qdrant.ipynb                     # earlier prototype: raw ColPali + Qdrant (IKEA)
   multimodal_docRAG_byaldi.ipynb                             # earliest prototype: byaldi wrapper (IKEA)
-  KT_ColPali_Qdrant_ImageRAG.md                              # KT doc: ColPali + Qdrant + Image RAG walkthrough
+  README.md                                                  # ColPali + Qdrant + Image RAG walkthrough for the reference notebook
 download_dataset.py                                          # scratch script: download the insurance corpus standalone
 main.py                                                      # scratch snippet, not a project entrypoint
 ```
@@ -127,5 +127,5 @@ main.py                                                      # scratch snippet, 
 Exploratory and notebook-driven — there's no packaged CLI or API yet. See
 [CLAUDE.md](CLAUDE.md) for the broader intent, intended architecture, and open decisions (vector
 store deployment, structured metadata extraction, etc.), and
-[Notebooks_docRAG/KT_ColPali_Qdrant_ImageRAG.md](Notebooks_docRAG/KT_ColPali_Qdrant_ImageRAG.md)
+[Notebooks_docRAG/README.md](Notebooks_docRAG/README.md)
 for a deeper walkthrough of the ColPali + Qdrant + Qwen3-VL pipeline itself.

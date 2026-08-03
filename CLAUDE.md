@@ -74,7 +74,7 @@ uv run pytest tests/test_x.py::test_y   # run a single test
   chat context to `Qwen/Qwen3-VL-8B-Instruct`, which answers grounded directly in the page images.
 
 See
-[`Notebooks_docRAG/KT_ColPali_Qdrant_ImageRAG.md`](Notebooks_docRAG/KT_ColPali_Qdrant_ImageRAG.md)
+[`Notebooks_docRAG/README.md`](Notebooks_docRAG/README.md)
 for a full walkthrough of ColPali, Qdrant, and this pipeline.
 
 ## Open decisions
