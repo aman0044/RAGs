@@ -98,15 +98,54 @@ Prerequisites:
   notebook
 
 ```bash
-uv sync                  # install project deps
-uv run jupyter lab       # open the notebooks
+uv pip install -e ".[api]"   # service deps
+uv run jupyter lab           # open the notebooks
 ```
 
-`pyproject.toml` doesn't declare the model/ML dependencies yet — the working environment was set
-up ad hoc. Across the notebooks, the imports span: `byaldi`, `colpali_engine`, `qdrant_client`,
-`transformers`, `qwen_vl_utils`, `datasets`, `pdf2image`, `pdfplumber`, `torch`, `matplotlib`,
-`accelerate`, and `requests`. Install what a given notebook needs into the `uv`-managed environment
-(e.g. `uv add <package>`), adjusting for your CUDA setup, before running it.
+`pyproject.toml` declares real dependency groups — `api` (FastAPI, arq, redis; covers all four CPU
+services), `gpu` (torch, transformers, colpali_engine; the colpali service only), `vlm`, `notebook`
+— with `torch` pinned to the `cu130` index for this aarch64 / CUDA 13 host.
+
+> **Do not run `uv sync` in the existing environment.** The 5.3 GB notebook venv was built with
+> ad-hoc `uv pip install`s that `uv.lock` does not describe, and `uv sync` prunes anything not in
+> the lock — it would remove torch, transformers and colpali_engine. Use `uv pip install` until the
+> lockfile is regenerated deliberately.
+
+## Service
+
+The pipeline is also packaged as a multi-tenant HTTP service: four independently deployable
+services over Qdrant and Redis, with per-user document upsert and search by text or image.
+
+```
+  public       retrieval :8000            ingestion :8003
+               search, page images        upload, list, delete, jobs
+                    │      │                   │      │
+  internal          │  vectorstore :8002 ◄─────┘  ingestion-worker  ──┐
+                    │  the only Qdrant client        (arq)            │
+                    └──────► colpali :8001 ◄─────────────────────────-┘
+                             the only ColPali instance
+```
+
+Each service owns one concern and is denied the others: colpali holds the model and cannot reach
+Qdrant; the vectorstore holds the only Qdrant client and cannot load a model; retrieval serves the
+read path with `/data` mounted read-only; ingestion owns the write path and embeds nothing inline.
+Two of those boundaries are enforced by test — importing retrieval or ingestion must not even load
+`qdrant_client` or `torch`.
+
+```bash
+cp .env.example .env    # set DOCRAG_API_KEY and DOCRAG_INTERNAL_TOKEN
+scripts/run_services.sh            # start everything
+scripts/test_health.sh --wait      # poll until ready (colpali loads ~6 GB first)
+```
+
+See **[docs/SERVICE.md](docs/SERVICE.md)** for the runbook: host prerequisites (disk, NVIDIA
+container runtime), the API surface, the multi-tenancy model, the collection schema, and how to
+verify a deployment against the corpus's golden question set.
+
+The service is not a wrapper around the notebooks; it closes the gaps that made them
+notebook-only — Qdrant persists instead of `:memory:`, page images are written to a volume instead
+of living in a Python dict, point IDs are deterministic instead of a restarting counter, and every
+query is filtered by tenant.
 
 ## Project structure
 
@@ -114,18 +153,29 @@ up ad hoc. Across the notebooks, the imports span: `byaldi`, `colpali_engine`, `
 data/                                                        # downloaded PDFs (insurance corpus + IKEA)
 .byaldi/                                                     # persisted byaldi index (image_index)
 Notebooks_docRAG/
-  multimodal_docRAG_colpali_qdrant_insurance_data.ipynb       # reference implementation: ColPali + Qdrant, insurance corpus
+  multimodal_docRAG_colpali_qdrant_insurance_data.ipynb      # reference implementation: ColPali + Qdrant, insurance corpus
   multimodal_docRAG_colpali_qdrant.ipynb                     # earlier prototype: raw ColPali + Qdrant (IKEA)
   multimodal_docRAG_byaldi.ipynb                             # earliest prototype: byaldi wrapper (IKEA)
   README.md                                                  # ColPali + Qdrant + Image RAG walkthrough for the reference notebook
+src/docrag/
+  core/                                                      # shared only: config, wire types, tenancy, ids, codec, pdf, storage
+  colpali/                                                   # SERVICE: the GPU-resident model, + its client
+  vectorstore/                                               # SERVICE: the only Qdrant client, + its client
+  retrieval/                                                 # SERVICE: search and page images (read path)
+  ingestion/                                                 # SERVICE: document lifecycle, jobs, + worker/ (write path)
+docker/                                                      # app.Dockerfile (4 CPU services), gpu.Dockerfile, compose.yaml
+scripts/                                                     # backfill_corpus, eval_retrieval, parity_check
+docs/SERVICE.md                                              # service runbook + architecture
+tests/                                                       # 139 tests, no GPU or network needed
 download_dataset.py                                          # scratch script: download the insurance corpus standalone
 main.py                                                      # scratch snippet, not a project entrypoint
 ```
 
 ## Status
 
-Exploratory and notebook-driven — there's no packaged CLI or API yet. See
-[CLAUDE.md](CLAUDE.md) for the broader intent, intended architecture, and open decisions (vector
-store deployment, structured metadata extraction, etc.), and
+The notebooks remain the exploration surface; the service in `src/docrag` is the packaged form of
+the reference notebook's pipeline (retrieval only — VLM answering is still notebook-only). See
+[docs/SERVICE.md](docs/SERVICE.md) for the deployment runbook, [CLAUDE.md](CLAUDE.md) for intent
+and open decisions, and
 [Notebooks_docRAG/README.md](Notebooks_docRAG/README.md)
 for a deeper walkthrough of the ColPali + Qdrant + Qwen3-VL pipeline itself.

@@ -1,0 +1,16 @@
+.venv/
+.git/
+.byaldi/
+data/
+storage/
+# 5.9 GB of weights; the container gets them via a mount, never the image.
+models/
+Notebooks_docRAG/
+**/__pycache__/
+**/*.pyc
+**/.ipynb_checkpoints/
+.pytest_cache/
+.ruff_cache/
+*.ipynb
+.env
+uv.lock

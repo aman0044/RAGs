@@ -1,7 +1,18 @@
 {
   "permissions": {
     "allow": [
-      "Bash(rtk grep *)"
+      "Bash(rtk grep *)",
+      "Bash(rtk curl *)",
+      "Bash(python3 -c ' *)",
+      "Bash(uv run *)",
+      "Bash(rtk ls *)",
+      "Bash(uvx ruff@0.9.10 check src tests scripts)",
+      "Bash(uvx ruff@0.9.10 format --check src tests scripts)",
+      "Bash(uvx ruff@0.9.10 format src tests scripts)",
+      "Bash(rtk wc *)",
+      "Bash(rtk read *)",
+      "Bash(uvx ruff@0.9.10 format src tests scripts -q)",
+      "Bash(rtk git *)"
     ]
   }
 }

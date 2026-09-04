@@ -1,0 +1,248 @@
+# Run from the repo root:  docker compose -f docker/compose.yaml up -d --build
+#
+# Seven containers, three tiers:
+#
+#   public       retrieval:8000        ingestion:8003
+#                    |                      |    \
+#   internal     vectorstore:8002 <---------/      ingestion-worker
+#                    |          \                       /
+#   backing      qdrant:6333     colpali:8001 <--------/     redis:6379
+#
+# Only retrieval and ingestion publish a host port. colpali and vectorstore are
+# reachable on the compose network alone and additionally require
+# DOCRAG_INTERNAL_TOKEN; qdrant is reached by nothing but vectorstore.
+name: docrag
+
+# Every docrag process needs these.
+x-common-env: &common-env
+  DOCRAG_STORAGE_ROOT: /data
+  DOCRAG_INTERNAL_TOKEN: ${DOCRAG_INTERNAL_TOKEN:?set DOCRAG_INTERNAL_TOKEN in .env}
+
+# The three CPU services that call out over HTTP.
+x-client-env: &client-env
+  <<: *common-env
+  DOCRAG_COLPALI_URL: http://colpali:8001
+  DOCRAG_VECTORSTORE_URL: http://vectorstore:8002
+  DOCRAG_REDIS_URL: redis://redis:6379/0
+
+# The public edges, which additionally authenticate end users.
+x-edge-env: &edge-env
+  <<: *client-env
+  DOCRAG_API_KEY: ${DOCRAG_API_KEY:?set DOCRAG_API_KEY in .env}
+
+services:
+  # === backing services ====================================================
+  qdrant:
+    # >= 1.11 is required: earlier versions reject is_tenant on a payload index.
+    image: qdrant/qdrant:v1.19.0
+    restart: unless-stopped
+    # No host ports and no exposure beyond the network: `vectorstore` is the
+    # only client, which is the point of the split.
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    healthcheck:
+      # The image ships no curl, wget, nc or python, so the probe has to be a raw
+      # TCP write to the built-in HTTP port. /dev/tcp is a *bash* feature and the
+      # image's /bin/sh is dash, so this must be ["CMD", "bash", ...] -- with
+      # CMD-SHELL it runs under sh and fails every time with
+      # "cannot create /dev/tcp/...: Directory nonexistent", leaving qdrant
+      # permanently unhealthy and every dependent service stuck on it.
+      # CRLF line endings, because a bare \n is not a valid HTTP request line.
+      test:
+        - CMD
+        - bash
+        - -c
+        - "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 && grep -q 'all shards are ready' <&3"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "60", "1", "--appendonly", "no"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # === internal services ===================================================
+  colpali:
+    build:
+      context: ..
+      dockerfile: docker/gpu.Dockerfile
+    restart: unless-stopped
+    command:
+      ["uvicorn", "docrag.colpali.main:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]
+    environment:
+      <<: *common-env
+      # Identity plus the two leaf directories the weights are read from.
+      # ColPali v1.3 is a LoRA adapter, so both halves must be named -- the base
+      # is 5.8 GB and the adapter 109 MB. With both set nothing resolves through
+      # the HF cache or the hub.
+      DOCRAG_COLPALI_MODEL_NAME: vidore/colpali-v1.3
+      DOCRAG_COLPALI_ADAPTER: /models/colpali-v1.3/adapter
+      DOCRAG_COLPALI_BASE_MODEL: /models/colpali-v1.3/base
+      # Belt and braces: if anything still reaches for the hub, fail fast rather
+      # than silently pulling 6 GB.
+      HF_HOME: /tmp/hf
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      DOCRAG_TORCH_DEVICE: cuda:0
+      DOCRAG_ALLOW_CPU_FALLBACK: "false"
+      # Hard ceiling on this container's GPU memory, in GiB. Docker has no
+      # cgroup for VRAM -- `deploy.resources.limits` cannot express it -- so the
+      # cap is enforced inside the process by
+      # torch.cuda.set_per_process_memory_fraction. Set explicitly here rather
+      # than left to the config default, because on a shared GPU this is the
+      # number an operator reaches for first.
+      DOCRAG_GPU_MEMORY_LIMIT_GIB: "16"
+      # This is the process that batches for the GPU (colpali/model.py chunks by
+      # it), so the knob has to be set HERE -- setting it only on
+      # ingestion-worker, as it was, changed the worker's flush size and left
+      # the GPU batch at the default.
+      #
+      # Sized to the 16 GiB cap above. The batch cost is dominated by something
+      # ColPali does not even use: PaliGemma's LM head materialises
+      # batch x 1031 x 257216 fp32 logits -- 0.99 GiB per page -- and
+      # ColPali.forward then discards them for `outputs.hidden_states[-1]`.
+      # At batch 4 that alone is 3.95 GiB and the load OOMs at 16 GiB.
+      DOCRAG_EMBED_BATCH_SIZE: ${DOCRAG_EMBED_BATCH_SIZE:-2}
+      # We deliberately run near a ceiling, so trade a little allocator
+      # bookkeeping for far less fragmentation.
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+    volumes:
+      # Populated by `uv run python scripts/export_colpali_weights.py`, which
+      # hardlinks the weights out of the host HF cache -- so this mount costs no
+      # extra disk. Read-only: the service never writes a weight.
+      #
+      # To go back to resolving through the HF cache instead, drop the ADAPTER
+      # and BASE_MODEL vars above and mount the cache at /hf with HF_HOME=/hf.
+      - ../models:/models:ro
+    ports:
+      - "127.0.0.1:8001:8001"   # loopback only: for scripts/parity_check.py
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,json,sys; r=json.load(urllib.request.urlopen('http://127.0.0.1:8001/healthz')); sys.exit(0 if r['resident_on_gpu'] else 1)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      # Loading ColPali from a warm cache takes ~30-60s; do not flap before then.
+      start_period: 300s
+
+  vectorstore:
+    build:
+      context: ..
+      dockerfile: docker/app.Dockerfile
+    restart: unless-stopped
+    command:
+      ["uvicorn", "docrag.vectorstore.main:app", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      <<: *common-env
+      DOCRAG_QDRANT_URL: http://qdrant:6333
+      DOCRAG_QDRANT_GRPC_PORT: "6334"
+      DOCRAG_QDRANT_PREFER_GRPC: "true"
+    # No host port: this process holds the only Qdrant client in the stack, and
+    # its tenant arrives in a header from a caller it trusts. Publishing it would
+    # make that header a public input.
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/readyz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # === public services =====================================================
+  retrieval:
+    build:
+      context: ..
+      dockerfile: docker/app.Dockerfile
+    restart: unless-stopped
+    command:
+      ["uvicorn", "docrag.retrieval.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment: *edge-env
+    volumes:
+      # Read-only: retrieval serves page images but never writes one.
+      - ../storage:/data:ro
+    ports:
+      - "8000:8000"
+    depends_on:
+      vectorstore:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  ingestion:
+    build:
+      context: ..
+      dockerfile: docker/app.Dockerfile
+    restart: unless-stopped
+    command:
+      ["uvicorn", "docrag.ingestion.main:app", "--host", "0.0.0.0", "--port", "8003"]
+    environment: *edge-env
+    volumes:
+      - ../storage:/data
+    ports:
+      - "8003:8003"
+    depends_on:
+      vectorstore:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/healthz')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  ingestion-worker:
+    build:
+      context: ..
+      dockerfile: docker/app.Dockerfile
+    restart: unless-stopped
+    command: ["arq", "docrag.ingestion.worker.settings.WorkerSettings"]
+    # arq handles SIGTERM by cancelling in-flight jobs, and a cancelled job's
+    # cleanup releases its arq:in-progress lock and re-queues it. That cleanup
+    # needs time: docker's default 10s grace period was short enough to reach
+    # SIGKILL first, which leaves the lock behind and the job unretryable for
+    # job_timeout + 10 seconds. 60s is far longer than the cleanup needs.
+    stop_grace_period: 60s
+    environment:
+      # No DOCRAG_API_KEY: the worker has no public surface to authenticate.
+      <<: *client-env
+      DOCRAG_EMBED_BATCH_SIZE: ${DOCRAG_EMBED_BATCH_SIZE:-4}
+    volumes:
+      - ../storage:/data
+    depends_on:
+      vectorstore:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      # Deliberately NOT depends_on colpali. The worker tolerates colpali being
+      # down (the job fails and arq retries), so gating startup on it bought
+      # nothing -- and cost a worker restart every time colpali was recreated.
+      # That restart abandons in-flight jobs, whose arq:in-progress locks then
+      # block re-execution for job_timeout + 10 seconds while the job record
+      # sits at "running". See worker/settings.py.
+
+volumes:
+  qdrant_storage:
+  redis_data:
